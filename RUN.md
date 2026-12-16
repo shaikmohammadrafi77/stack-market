@@ -2,22 +2,30 @@
 Use two PowerShell windows.
 ## Backend (Terminal 1)
 First time only:
-    cd "C:\Users\Windows 10\git-demo1\stock-predictor\backend"
-    python -m venv venv
-    venv\Scripts\activate
-    pip install -r requirements.txt
+```powershell
+cd "C:\Users\Windows 10\git-demo1\stock-predictor\backend"
+python -m venv venv
+venv\Scripts\activate
+pip install -r requirements.txt
+```
 Every time:
-    cd "C:\Users\Windows 10\git-demo1\stock-predictor\backend"
-    venv\Scripts\activate
-    $env:APP_ENV = "development"
-    uvicorn app.main:app --reload --port 8000
+```powershell
+cd "C:\Users\Windows 10\git-demo1\stock-predictor\backend"
+venv\Scripts\activate
+$env:APP_ENV = "development"
+uvicorn app.main:app --reload --port 8000
+```
 API docs: http://127.0.0.1:8000/docs
 ## Frontend (Terminal 2)
 First time only:
-    cd "C:\Users\Windows 10\git-demo1\stock-predictor\frontend"
-    npm install
+```powershell
+cd "C:\Users\Windows 10\git-demo1\stock-predictor\frontend"
+npm install
+```
 Every time:
-    npm run dev
+```powershell
+npm run dev
+```
 Open http://localhost:5173
 ## Troubleshooting
 - Could not import module "main": use app.main:app from the backend folder.
