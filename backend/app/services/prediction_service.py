@@ -149,10 +149,15 @@ class PredictionService:
         )
 
     def _fetch_recent_prices(self, ticker: str) -> pd.DataFrame:
-        """Fetch recent 5-minute bars via shared ML ingest (yfinance with policy-controlled fallback).
+        """Fetch recent 5-minute bars for the configured data source.
 
-        Uses ml.src.ingest.download_ohlcv so backend and ML share one data-fetch path.
+        DATA_SOURCE=upstox uses the Upstox v3 provider (NSE equities + ^NSEI).
+        All other policies keep using ml.src.ingest.download_ohlcv so backend and
+        ML share one data-fetch path (yfinance with policy-controlled fallback).
         """
+        if (self.settings.data_source or "").strip().lower() == "upstox":
+            return self._fetch_upstox_prices(ticker)
+
         try:
             from ml.src.ingest import download_ohlcv
         except Exception:
@@ -203,6 +208,31 @@ class PredictionService:
             raise ValueError(f"No price data returned for ticker '{ticker}'")
         # Propagate source metadata for API response/logging.
         self.last_data_source = str(df.attrs.get("source", "unknown"))
+        self.last_data_source_note = str(df.attrs.get("source_note", ""))
+        raw_currency = df.attrs.get("currency")
+        self.last_currency = (
+            raw_currency.strip().upper()
+            if isinstance(raw_currency, str) and raw_currency.strip()
+            else None
+        )
+        return df
+
+    def _fetch_upstox_prices(self, ticker: str) -> pd.DataFrame:
+        """Fetch 5-minute candles via the Upstox provider and record source metadata."""
+        from app.services.providers.upstox_provider import UpstoxProvider
+
+        provider = UpstoxProvider(self.settings.upstox_access_token)
+        try:
+            df = provider.fetch_5m_candles(ticker)
+        except ValueError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(f"Failed to fetch market data for '{ticker}': {e}") from e
+
+        if df is None or df.empty:
+            raise ValueError(f"No price data returned for ticker '{ticker}'")
+
+        self.last_data_source = str(df.attrs.get("source", "upstox"))
         self.last_data_source_note = str(df.attrs.get("source_note", ""))
         raw_currency = df.attrs.get("currency")
         self.last_currency = (

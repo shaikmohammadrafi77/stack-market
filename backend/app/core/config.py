@@ -1,6 +1,6 @@
 ﻿from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,9 +38,26 @@ class Settings(BaseSettings):
     default_ticker: str = Field(default="AAPL", alias="DEFAULT_TICKER")
     prediction_horizon_minutes: int = Field(default=60, alias="PREDICTION_HORIZON_MINUTES")
     candle_interval_minutes: int = Field(default=5, alias="CANDLE_INTERVAL_MINUTES")
-    data_source: str = Field(default="auto", alias="DATA_SOURCE")  # auto|yfinance|yahoo_chart
+    data_source: str = Field(default="auto", alias="DATA_SOURCE")  # auto|yfinance|yahoo_chart|upstox
     yf_timeout_seconds: int = Field(default=3, alias="YF_TIMEOUT_SECONDS")
     price_cache_ttl_seconds: int = Field(default=300, alias="PRICE_CACHE_TTL_SECONDS")
+
+    # Upstox (NSE equities + ^NSEI). Tokens expire daily at 3:30 AM IST.
+    upstox_api_key: str | None = Field(default=None, alias="UPSTOX_API_KEY")
+    upstox_api_secret: str | None = Field(default=None, alias="UPSTOX_API_SECRET")
+    upstox_access_token: str | None = Field(default=None, alias="UPSTOX_ACCESS_TOKEN")
+    upstox_redirect_uri: str = Field(
+        default="http://localhost:8000/callback", alias="UPSTOX_REDIRECT_URI"
+    )
+
+    @field_validator("data_source")
+    @classmethod
+    def _validate_data_source(cls, value: str) -> str:
+        normalized = (value or "auto").strip().lower()
+        allowed = {"auto", "yfinance", "yahoo_chart", "upstox"}
+        if normalized not in allowed:
+            raise ValueError(f"DATA_SOURCE must be one of: {', '.join(sorted(allowed))}")
+        return normalized
 
     @property
     def cors_origins_list(self) -> list[str]:
