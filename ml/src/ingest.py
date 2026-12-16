@@ -135,10 +135,30 @@ def _download_yfinance(ticker: str, period: str, interval: str) -> pd.DataFrame:
     raise RuntimeError(f"yfinance returned no data for {ticker}")
 
 
+_PERIOD_TO_RANGE: dict[str, str] = {
+    "1d": "1d",
+    "5d": "5d",
+    "60d": "60d",
+    "1mo": "1mo",
+    "3mo": "3mo",
+    "6mo": "6mo",
+    "1y": "1y",
+    "2y": "2y",
+    "5y": "5y",
+    "10y": "10y",
+    "ytd": "ytd",
+    "max": "max",
+}
+
+
 def _period_to_range(period: str) -> str:
-    p = period.strip().lower()
-    mapping = {"1d": "1d", "5d": "5d", "1mo": "1mo", "3mo": "3mo", "6mo": "6mo", "1y": "1y", "2y": "2y", "60d": "60d"}
-    return mapping.get(p, "60d")
+    """Map a requested period to a Yahoo chart ``range`` value.
+
+    Unknown periods keep the historical ``60d`` default so existing callers are
+    unaffected. Long ranges are passed through because yearly/monthly/weekly
+    aggregation needs multi-year daily history.
+    """
+    return _PERIOD_TO_RANGE.get(period.strip().lower(), "60d")
 
 
 def _download_yahoo_chart(ticker: str, period: str, interval: str) -> pd.DataFrame:

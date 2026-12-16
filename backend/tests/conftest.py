@@ -20,6 +20,9 @@ os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("S3_BUCKET", "stockmarket01")
 os.environ.setdefault("USE_S3_MODEL", "false")
+# Never use real Upstox credentials or open an upstream stream in unit tests.
+os.environ["UPSTOX_ACCESS_TOKEN"] = ""
+os.environ["UPSTOX_WS_ENABLED"] = "false"
 
 import app.api.routes as routes  # noqa: E402
 from app.core.config import get_settings  # noqa: E402

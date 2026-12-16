@@ -1,12 +1,19 @@
 ﻿from functools import lru_cache
+from pathlib import Path
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# The repository root .env is the single authoritative local environment file.
+# The path is derived from this module's location (backend/app/core/config.py),
+# so it resolves the same way regardless of the process working directory.
+REPO_ROOT: Path = Path(__file__).resolve().parents[3]
+ENV_FILE: Path = REPO_ROOT / ".env"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
         protected_namespaces=("settings_",),
@@ -42,10 +49,11 @@ class Settings(BaseSettings):
     yf_timeout_seconds: int = Field(default=3, alias="YF_TIMEOUT_SECONDS")
     price_cache_ttl_seconds: int = Field(default=300, alias="PRICE_CACHE_TTL_SECONDS")
 
-    # Upstox (NSE equities + ^NSEI). Tokens expire daily at 3:30 AM IST.
+   # Upstox market-data credentials. Token validity depends on token type.
     upstox_api_key: str | None = Field(default=None, alias="UPSTOX_API_KEY")
     upstox_api_secret: str | None = Field(default=None, alias="UPSTOX_API_SECRET")
     upstox_access_token: str | None = Field(default=None, alias="UPSTOX_ACCESS_TOKEN")
+    upstox_ws_enabled: bool = Field(default=True, alias="UPSTOX_WS_ENABLED")
     upstox_redirect_uri: str = Field(
         default="http://localhost:8000/callback", alias="UPSTOX_REDIRECT_URI"
     )
@@ -58,6 +66,13 @@ class Settings(BaseSettings):
         if normalized not in allowed:
             raise ValueError(f"DATA_SOURCE must be one of: {', '.join(sorted(allowed))}")
         return normalized
+
+    @field_validator("upstox_access_token")
+    @classmethod
+    def _normalize_upstox_token(cls, value: str | None) -> str | None:
+        """Treat blank/whitespace tokens as unset (never echo the value)."""
+        token = (value or "").strip()
+        return token or None
 
     @property
     def cors_origins_list(self) -> list[str]:

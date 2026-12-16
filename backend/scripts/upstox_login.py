@@ -1,16 +1,21 @@
-"""Generate an Upstox access token and save it to backend/.env.
+"""Generate an Upstox OAuth access token and save it to the project root .env.
 
 Usage (from the backend folder, with the venv active):
 
     python scripts/upstox_login.py
 
+This script is only for the OAuth authorization-code flow. If you use an
+Upstox Analytics Token, put it in ``UPSTOX_ACCESS_TOKEN`` in the project root
+``.env`` directly and do not run this script.
+
 The script prints the Upstox login URL, asks for the authorization code that
 Upstox appends to your redirect URI, exchanges it for an access token, and
-updates ``UPSTOX_ACCESS_TOKEN`` in ``backend/.env``. The token and the API
-secret are never printed.
+updates ``UPSTOX_ACCESS_TOKEN`` in the project root ``.env``. The token and the
+API secret are never printed.
 
-Upstox access tokens expire at 3:30 AM IST the following day, so rerun this
-script whenever the API starts returning HTTP 401.
+OAuth access tokens expire at 3:30 AM IST the following day, so rerun this
+script whenever the API starts returning HTTP 401. Analytics Tokens do not
+expire daily.
 """
 
 from __future__ import annotations
@@ -26,7 +31,7 @@ from dotenv import load_dotenv
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
-ENV_PATH = BACKEND_DIR / ".env"
+ENV_PATH = REPO_ROOT / ".env"
 
 LOGIN_URL = "https://api.upstox.com/v2/login/authorization/dialog"
 TOKEN_URL = "https://api.upstox.com/v2/login/authorization/token"
@@ -34,9 +39,8 @@ REQUEST_TIMEOUT_SECONDS = 15
 
 
 def _load_env() -> None:
-    """Load repo-level defaults, then let backend/.env override them."""
-    load_dotenv(REPO_ROOT / ".env")
-    load_dotenv(ENV_PATH, override=True)
+    """Load the project root .env (the single authoritative local env file)."""
+    load_dotenv(ENV_PATH)
 
 
 def _extract_code(raw: str) -> str:

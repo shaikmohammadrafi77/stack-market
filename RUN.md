@@ -30,30 +30,38 @@ Open http://localhost:5173
 ## Real market data (Upstox)
 Use Upstox for live and historical 5-minute NSE candles (`RELIANCE.NS`, `TCS.NS`, `^NSEI`).
 Fallback data is development-only; Upstox is a real data source.
-1. Create an app at https://account.upstox.com/developer/apps and note the API key, secret, and redirect URI.
-2. Create `backend\.env` from `backend\.env.example` and set:
+
+The **project root** `.env` (`stock-predictor\.env`) is the single authoritative local environment file. `backend\.env` is not loaded, so put all local settings in the root file.
+
+1. Create an app at https://account.upstox.com/developer/apps if you use the OAuth flow, or use an Analytics Token from the Upstox developer console.
+2. Copy `.env.example` to `.env` in the project root and set:
    ```powershell
+   DATA_SOURCE=auto
+   UPSTOX_ACCESS_TOKEN=your_analytics_token
+   # only for the OAuth flow:
    UPSTOX_API_KEY=your_api_key
    UPSTOX_API_SECRET=your_api_secret
    UPSTOX_REDIRECT_URI=http://localhost:8000/callback
    ```
-3. Generate a token (rerun daily; Upstox tokens expire at 3:30 AM IST):
+   With an Analytics Token the token stays valid across days; OAuth access tokens expire daily at 3:30 AM IST.
+3. Only if you use the OAuth flow, generate an access token:
    ```powershell
    cd "C:\Users\Windows 10\git-demo1\stock-predictor\backend"
    venv\Scripts\activate
    python scripts\upstox_login.py
    ```
    Open the printed URL, approve access, then paste the `code` parameter from the redirect URL.
-   The token is written to `backend\.env` and is never printed.
-4. Start the backend with Upstox selected:
+   The token is written to the project root `.env` and is never printed.
+4. Start the backend (`DATA_SOURCE=auto` or `upstox` both serve live quotes):
    ```powershell
    cd "C:\Users\Windows 10\git-demo1\stock-predictor\backend"
    venv\Scripts\activate
    $env:APP_ENV = "development"
-   $env:DATA_SOURCE = "upstox"
    uvicorn app.main:app --reload --port 8000
    ```
+   `DATA_SOURCE` comes from the root `.env`; set `$env:DATA_SOURCE` only to override it for one shell.
 5. Try it:
+   - http://127.0.0.1:8000/api/live/%5ENSEI (live Upstox quote; requires UPSTOX_ACCESS_TOKEN)
    - http://127.0.0.1:8000/api/predict?ticker=RELIANCE.NS
    - http://127.0.0.1:8000/api/predict?ticker=%5ENSEI
 ## Troubleshooting

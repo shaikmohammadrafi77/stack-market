@@ -1,4 +1,4 @@
-"""Upstox v3 market-data provider.
+﻿"""Upstox v3 market-data provider.
 
 Fetches 5-minute OHLCV candles for NSE equities and indices and normalises them
 to the same DataFrame contract as the existing yfinance ingest path:
@@ -11,6 +11,7 @@ to the same DataFrame contract as the existing yfinance ingest path:
 Docs: https://upstox.com/developer/api-documentation/v3/get-historical-candle-data
 Intraday: https://upstox.com/developer/api-documentation/v3/get-intra-day-candle-data
 Quotes: https://upstox.com/developer/api-documentation/get-market-quote-ohlc-v3
+LTP v3: https://upstox.com/developer/api-documentation/ltp-v3
 
 The access token is read from settings/env and is never logged or included in
 exception messages.
@@ -19,6 +20,7 @@ exception messages.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any, Final
 from urllib.parse import quote as url_quote
@@ -61,8 +63,25 @@ TICKER_TO_INSTRUMENT_KEY: Final[dict[str, str]] = {
 }
 
 
+class UpstoxAuthError(ValueError):
+    """Raised when the Upstox access token is missing or rejected (HTTP 401).
+
+    Subclasses ``ValueError`` so existing callers/tests that treat configuration
+    problems as value errors keep working. Messages never contain the token.
+    """
+
+
 class _UpstoxNotFoundError(ValueError):
     """Raised when Upstox returns HTTP 404 (e.g. no intraday data yet)."""
+
+
+def _as_float(value: Any) -> float | None:
+    """Best-effort numeric conversion for upstream JSON values."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def resolve_instrument_key(ticker: str) -> str:
@@ -100,9 +119,9 @@ class UpstoxProvider:
     ):
         token = (access_token or "").strip()
         if not token:
-            raise ValueError(
+            raise UpstoxAuthError(
                 "Upstox access token is not configured. Set UPSTOX_ACCESS_TOKEN "
-                "(run backend/scripts/upstox_login.py to generate one)."
+                "in the project root .env."
             )
         self._access_token = token
         self._timeout = timeout
@@ -140,9 +159,10 @@ class UpstoxProvider:
                 continue
 
             if response.status_code == 401:
-                raise ValueError(
-                    "Upstox rejected the access token (HTTP 401). Tokens expire at 3:30 AM IST; "
-                    "run backend/scripts/upstox_login.py to refresh it."
+                raise UpstoxAuthError(
+                    "Upstox rejected the access token (HTTP 401). Verify that "
+                    "UPSTOX_ACCESS_TOKEN in the project root .env is valid, not expired, "
+                    "and has the required market-data permissions."
                 )
             if response.status_code == 404:
                 raise _UpstoxNotFoundError(
@@ -286,3 +306,228 @@ class UpstoxProvider:
             "volume": live.get("volume"),
             "quote_ts_ms": live.get("ts"),
         }
+
+    def fetch_live_price(self, ticker: str) -> dict[str, Any]:
+        """Return the latest traded price and previous close via LTP Quotes V3.
+
+        Endpoint (verified against the official docs):
+        ``GET /v3/market-quote/ltp?instrument_key=...``
+
+        Response shape::
+
+            {"status": "success",
+             "data": {"NSE_EQ:RELIANCE": {"last_price": 1450.5, "cp": 1438.0,
+                                          "volume": 123456, ...}}}
+
+        ``cp`` is the previous trading day's closing price, which is what a
+        market "day change" must be measured against. The LTP endpoint is used
+        instead of OHLC v3 because OHLC v3's ``prev_ohlc`` is candle-relative
+        (previous minute for ``interval=I1``) and would produce a minute-over-
+        minute change rather than a day change.
+        """
+        instrument_key = resolve_instrument_key(ticker)
+        payload = self._get_json(
+            "/v3/market-quote/ltp",
+            params={"instrument_key": instrument_key},
+        )
+
+        status = payload.get("status")
+        if status not in (None, "", "success"):
+            raise RuntimeError(f"Upstox API returned status={status!r} for a live quote.")
+
+        data = payload.get("data") or {}
+        if not isinstance(data, dict) or not data:
+            raise RuntimeError(
+                f"No live quote returned by Upstox for '{ticker}' ({instrument_key})."
+            )
+
+        # V3 keys quotes as ``<EXCHANGE>:<SYMBOL>`` (pipe replaced by colon).
+        quote = data.get(instrument_key) or data.get(instrument_key.replace("|", ":"))
+        if not isinstance(quote, dict):
+            quote = next((value for value in data.values() if isinstance(value, dict)), None)
+        if not isinstance(quote, dict):
+            raise RuntimeError("Upstox API returned an unexpected live-quote payload.")
+
+        last_price = _as_float(quote.get("last_price"))
+        if last_price is None or last_price <= 0:
+            raise RuntimeError("Upstox live quote did not include a usable last_price.")
+
+        return {
+            "instrument_key": instrument_key,
+            "last_price": last_price,
+            "previous_close": _as_float(quote.get("cp")),
+            "volume": _as_float(quote.get("volume")),
+        }
+
+    # -- multi-timeframe candle helpers ------------------------------------
+    @staticmethod
+    def _frame_from_candles(
+        candles: list[list[Any]],
+        *,
+        ticker: str,
+        interval_label: str,
+        instrument_key: str,
+    ) -> pd.DataFrame:
+        frame = pd.DataFrame(
+            [
+                {
+                    "timestamp": candle[0],
+                    "open": candle[1],
+                    "high": candle[2],
+                    "low": candle[3],
+                    "close": candle[4],
+                    "volume": candle[5],
+                }
+                for candle in candles
+            ]
+        )
+        frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True, errors="coerce")
+        for column in ("open", "high", "low", "close", "volume"):
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+        frame = (
+            frame.dropna(subset=["timestamp", "open", "high", "low", "close"])
+            .drop_duplicates(subset=["timestamp"], keep="last")
+            .sort_values("timestamp")
+            .reset_index(drop=True)
+        )
+        if frame.empty:
+            raise ValueError(
+                f"No usable {interval_label} candles returned by Upstox for "
+                f"'{ticker}' ({instrument_key})."
+            )
+        frame = frame[_CANDLE_COLUMNS]
+        frame.attrs["source"] = "upstox"
+        frame.attrs["source_note"] = (
+            f"Upstox API v3 {interval_label} candles for {instrument_key} "
+            "(IST timestamps converted to UTC)."
+        )
+        frame.attrs["currency"] = "INR"
+        frame.attrs["interval"] = interval_label
+        frame.attrs["delayed"] = False
+        return frame
+
+    def _candle_page(
+        self,
+        instrument_key: str,
+        *,
+        unit: str,
+        amount: int,
+        from_date: str,
+        to_date: str,
+        intraday: bool = False,
+    ) -> list[list[Any]]:
+        encoded_key = url_quote(instrument_key, safe="")
+        if intraday:
+            path = f"/v3/historical-candle/intraday/{encoded_key}/{unit}/{amount}"
+        else:
+            path = (
+                f"/v3/historical-candle/{encoded_key}/{unit}/{amount}/{to_date}/{from_date}"
+            )
+        return self._extract_candles(self._get_json(path))
+
+    def fetch_daily_candles(
+        self,
+        ticker: str,
+        *,
+        years: int = 10,
+        instrument_key: str | None = None,
+    ) -> pd.DataFrame:
+        """Return up to ``years`` of daily candles (one request, yearly fallback).
+
+        Upstox limits the range per historical request, so an over-wide request
+        is retried as one-year chunks. Individual chunk failures are logged and
+        skipped; no synthetic bars are created.
+        """
+        key = instrument_key or resolve_instrument_key(ticker)
+        today_ist = datetime.now(_IST).date()
+        start = today_ist - timedelta(days=int(365.25 * max(1, years)))
+
+        candles: list[list[Any]] = []
+        try:
+            candles = self._candle_page(
+                key,
+                unit="days",
+                amount=1,
+                from_date=start.isoformat(),
+                to_date=today_ist.isoformat(),
+            )
+        except (RuntimeError, ValueError) as exc:
+            logger.info(
+                "Upstox daily range request rejected (%s); falling back to yearly chunks",
+                type(exc).__name__,
+            )
+
+        if not candles:
+            chunk_start = start
+            while chunk_start < today_ist:
+                chunk_end = min(chunk_start + timedelta(days=365), today_ist)
+                try:
+                    candles.extend(
+                        self._candle_page(
+                            key,
+                            unit="days",
+                            amount=1,
+                            from_date=chunk_start.isoformat(),
+                            to_date=chunk_end.isoformat(),
+                        )
+                    )
+                except _UpstoxNotFoundError:
+                    logger.info("No Upstox daily candles for %s in %s..%s", key, chunk_start, chunk_end)
+                chunk_start = chunk_end + timedelta(days=1)
+
+        # Daily candles end at the last completed session; the response carries
+        # source/delay metadata rather than an aggregated partial session bar.
+
+        if not candles:
+            raise ValueError(
+                f"No daily candles returned by Upstox for '{ticker}' ({key})."
+            )
+        return self._frame_from_candles(
+            candles, ticker=ticker, interval_label="daily", instrument_key=key
+        )
+
+    def fetch_minute_candles(
+        self,
+        ticker: str,
+        *,
+        minutes: int,
+        lookback_days: int,
+        instrument_key: str | None = None,
+    ) -> pd.DataFrame:
+        """Return recent N-minute candles plus the current session's bars."""
+        if minutes not in {1, 5, 15, 30, 60, 120, 180, 240, 300}:
+            raise ValueError(
+                "Upstox supports minute intervals 1, 5, 15, 30, 60, 120, 180, 240, 300."
+            )
+        key = instrument_key or resolve_instrument_key(ticker)
+        today_ist = datetime.now(_IST).date()
+        from_date = (today_ist - timedelta(days=max(1, lookback_days))).isoformat()
+
+        candles = list(
+            self._candle_page(
+                key,
+                unit="minutes",
+                amount=minutes,
+                from_date=from_date,
+                to_date=today_ist.isoformat(),
+            )
+        )
+        try:
+            candles.extend(
+                self._candle_page(
+                    key, unit="minutes", amount=minutes, from_date="", to_date="", intraday=True
+                )
+            )
+        except _UpstoxNotFoundError:
+            logger.info("No Upstox intraday %sm candles for %s", minutes, key)
+
+        if not candles:
+            raise ValueError(
+                f"No {minutes}-minute candles returned by Upstox for '{ticker}' ({key})."
+            )
+        return self._frame_from_candles(
+            candles,
+            ticker=ticker,
+            interval_label=f"{minutes}m",
+            instrument_key=key,
+        )

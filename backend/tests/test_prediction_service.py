@@ -308,8 +308,8 @@ def test_predict_propagates_currency_and_allows_missing(monkeypatch: pytest.Monk
 
 def test_fetch_recent_prices_404_http_error_raises_value_error(monkeypatch: pytest.MonkeyPatch) -> None:
     _ensure_repo_root_on_path()
-    import requests
     import ml.src.ingest as ingest
+    import requests
 
     svc = PredictionService(_settings())
     resp = requests.Response()
